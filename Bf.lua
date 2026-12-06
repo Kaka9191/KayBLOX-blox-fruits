@@ -19,7 +19,34 @@ local State = {
     speed = 16, jump = 50,
     walk = false, infJump = false, noclip = false,
     autoClick = false, autoFruit = false, esp = false,
+    -- [HITBOX] novos campos
+    hitboxOn = false,         -- hitbox aumentado
+    hitboxRange = 65,         -- raio do hitbox
+    hitboxHeight = 10,        -- altura sobre o mob
+    hitboxMultiHit = 3,       -- quantas vezes envia o hit
+    hitboxInterval = 0.03,    -- intervalo entre ataques
 }
+
+-- ===== [HITBOX] helper de detecção de UI =====
+local function IsMouseOverUI()
+    local mouse = UIS:GetMouseLocation()
+    local main = W.Main
+    if main and main.Visible then
+        local pos = main.AbsolutePosition
+        local size = main.AbsoluteSize
+        if mouse.X >= pos.X and mouse.X <= pos.X + size.X
+        and mouse.Y >= pos.Y and mouse.Y <= pos.Y + size.Y then
+            return true
+        end
+    end
+    return false
+end
+
+-- ===== [HITBOX] remotes de ataque =====
+local Net = S"ReplicatedStorage":FindFirstChild("Modules")
+local NetFolder = Net and Net:FindFirstChild("Net")
+local RegisterAttack = NetFolder and (NetFolder:FindFirstChild("RE/RegisterAttack") or NetFolder:FindFirstChild("RegisterAttack"))
+local RegisterHit = NetFolder and (NetFolder:FindFirstChild("RE/RegisterHit") or NetFolder:FindFirstChild("RegisterHit"))
 
 -- ===== aba PLAYER =====
 local Pl = W:CreateTab("PLAYER")
@@ -90,8 +117,6 @@ end)
 -- ===== aba TELEPORTE =====
 local Tp = W:CreateTab("TELEPORTE")
 Tp:AddSection("ILHAS")
--- Preencha com coordenadas pegas na aba COORDS do KAY DEV:
--- {"Nome da ilha", Vector3.new(x, y, z)}
 local ISLANDS = {
     -- {"Exemplo", Vector3.new(0, 100, 0)},
 }
@@ -144,15 +169,13 @@ task.spawn(function()
 end)
 
 -- ===== aba FARM =====
--- !! CHUTES: os nomes de remotes/quests abaixo sao baseados em versoes antigas do jogo.
--- Depois de capturar no SPY, troque aqui.
 local CFG = {
-    MobName   = "",        -- parte do nome do mob (ex: "Bandit"). Vazio = qualquer um
-    Weapon    = "Melee",   -- ToolTip da arma: Melee / Sword / Blox Fruit / Gun
-    Height    = 8,         -- altura acima do mob
-    QuestName = "",        -- ex: "BanditQuest1" (CHUTE). Vazio = nao pega quest
+    MobName   = "",
+    Weapon    = "Melee",
+    Height    = 8,
+    QuestName = "",
     QuestIdx  = 1,
-    CommFPath = {"Remotes", "CommF_"},  -- CHUTE: ReplicatedStorage.Remotes.CommF_
+    CommFPath = {"Remotes", "CommF_"},
 }
 State.farm = false
 
@@ -162,6 +185,128 @@ local farmL = Fm:AddLabel("Alvo: nenhum")
 Fm:AddToggle{Name = "Auto farm", Default = false, Callback = function(v) State.farm = v end}
 Fm:AddSlider{Name = "Altura sobre o mob", Min = 3, Max = 25, Default = 8, Callback = function(v) CFG.Height = v end}
 
+-- ===== [HITBOX] SEÇÃO DE HITBOX AUMENTADO =====
+Fm:AddSection("HITBOX AUMENTADO")
+
+Fm:AddToggle{
+    Name = "Hitbox aumentado (RegisterHit em área)",
+    Default = false,
+    Callback = function(v)
+        State.hitboxOn = v
+        Log("Hitbox aumentado: " .. (v and "ON" or "OFF"))
+    end
+}
+
+Fm:AddSlider{
+    Name = "Raio do hitbox (studs)",
+    Min = 20, Max = 200, Default = 65,
+    Callback = function(v) State.hitboxRange = v end
+}
+
+Fm:AddSlider{
+    Name = "Altura sobre o mob (hitbox)",
+    Min = 3, Max = 40, Default = 10,
+    Callback = function(v) State.hitboxHeight = v end
+}
+
+Fm:AddSlider{
+    Name = "Multi-hit (envios por frame)",
+    Min = 1, Max = 8, Default = 3,
+    Callback = function(v) State.hitboxMultiHit = v end
+}
+
+Fm:AddLabel("Hitbox funciona mesmo com o personagem alto: envia todas as partes do mob.")
+
+-- ===== [HITBOX] função principal de hitbox =====
+local function HitNearby(mobName, originPos, maxRange)
+    if not RegisterAttack or not RegisterHit then return false end
+    local Enemies = WS:FindFirstChild("Enemies")
+    if not Enemies then return false end
+
+    local hits, primary, closest = {}, nil, math.huge
+    local prefix = mobName and (mobName .. " [") or nil
+
+    for _, enemy in ipairs(Enemies:GetChildren()) do
+        if enemy:IsA("Model") then
+            local eh = enemy:FindFirstChildOfClass("Humanoid")
+            local er = enemy:FindFirstChild("HumanoidRootPart")
+            if eh and er and eh.Health > 0 then
+                local dist = (er.Position - originPos).Magnitude
+                local nameMatch = mobName == nil
+                    or enemy.Name == mobName
+                    or (prefix and enemy.Name:sub(1, #prefix) == prefix)
+                    or enemy.Name:find(mobName, 1, true) ~= nil
+
+                local inRange = dist <= maxRange
+                local primaryRange = dist <= math.min(maxRange, 45)
+
+                if (nameMatch and inRange) or primaryRange then
+                    if dist < closest then
+                        closest = dist
+                        primary = enemy:FindFirstChild("Head") or er
+                    end
+                    -- [HITBOX] pega TODAS as partes do mob (não só 1-2)
+                    for _, part in ipairs(enemy:GetDescendants()) do
+                        if part:IsA("BasePart") then
+                            hits[#hits + 1] = {enemy, part}
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if primary and #hits > 0 then
+        -- [HITBOX] envia N vezes para garantir registro
+        for _ = 1, State.hitboxMultiHit do
+            pcall(function()
+                RegisterAttack:FireServer(0.0001)
+                RegisterHit:FireServer(primary, hits)
+            end)
+        end
+        return true
+    end
+    return false
+end
+
+-- ===== [HITBOX] click seguro (não clica na UI) =====
+local function SafeClick()
+    if IsMouseOverUI() then return end
+    pcall(function()
+        local cam = WS.CurrentCamera
+        if not cam then return end
+        local vp = cam.ViewportSize
+        local cx, cy = math.floor(vp.X * 0.5), math.floor(vp.Y * 0.5)
+        VU:CaptureController()
+        VU:Button1Down(Vector2.new(cx, cy), cam.CFrame)
+        task.wait(0.02)
+        VU:Button1Up(Vector2.new(cx, cy), cam.CFrame)
+    end)
+end
+
+-- ===== [HITBOX] loop de hitbox =====
+task.spawn(function()
+    while task.wait(State.hitboxInterval) do
+        if not State.hitboxOn then continue end
+        local r = root()
+        if not r then continue end
+        -- Se o auto farm estiver on, o hitbox usa o alvo atual; senão, ataca quem estiver perto
+        local targetName = State.farm and CFG.MobName or nil
+        if targetName == "" then targetName = nil end
+        HitNearby(targetName, r.Position, State.hitboxRange)
+    end
+end)
+
+-- ===== [HITBOX] altura efetiva no ataque =====
+local function EffectiveHeight(mobPos, playerPos)
+    -- Permite altura configurada; só limita se o mob estiver MUITO longe verticalmente
+    if math.abs(playerPos.Y - mobPos.Y) > State.hitboxRange * 0.9 then
+        return math.min(State.hitboxHeight, 12)
+    end
+    return State.hitboxHeight
+end
+
+-- ===== armas =====
 local weapons = {"Melee", "Sword", "Blox Fruit", "Gun"}
 local wi = 1
 local weaponL = Fm:AddLabel("Arma: " .. CFG.Weapon)
@@ -204,7 +349,7 @@ Fm:AddButton{Name = "Alvo: qualquer mob", Callback = function()
     mobL.Text = "Mob alvo: qualquer"
 end}
 
-Fm:AddSection("QUEST (CHUTE)")
+Fm:AddSection("QUEST")
 Fm:AddLabel("Edite CFG.QuestName/QuestIdx no script.")
 local function CommF()
     local o = S"ReplicatedStorage"
@@ -231,43 +376,24 @@ local function equip()
     end
 end
 
--- PONTO DE ATAQUE: hoje usa clique simulado. Se o SPY mostrar o remote de ataque,
--- chame ele aqui dentro (ex: RegisterAttack / RegisterHit).
-local function netRemote(n)
-    local m = S"ReplicatedStorage":FindFirstChild("Modules")
-    local net = m and m:FindFirstChild("Net")
-    return net and (net:FindFirstChild("RE/" .. n) or net:FindFirstChild(n))
-end
-
+-- ===== [HITBOX] attack modificado =====
 local function attack(mob)
     local r = root()
-    local ra, rh = netRemote("RegisterAttack"), netRemote("RegisterHit")
-    if ra and rh and r and mob then
-        local hits, primary, closest = {}, nil, math.huge
-        for _, e in ipairs(enemies()) do
-            if e.Name == mob.Name and e:IsA("Model") then
-                local eh = e:FindFirstChildOfClass("Humanoid")
-                local er = e:FindFirstChild("HumanoidRootPart")
-                if eh and er and eh.Health > 0 then
-                    local d = (er.Position - r.Position).Magnitude
-                    if d <= 65 then
-                        if d < closest then closest, primary = d, e:FindFirstChild("Head") or er end
-                        for _, p in ipairs(e:GetChildren()) do
-                            if p:IsA("BasePart") then hits[#hits + 1] = {e, p} end
-                        end
-                    end
-                end
-            end
-        end
-        if primary then
-            pcall(function()
-                ra:FireServer(0.0001)
-                rh:FireServer(primary, hits)
-            end)
-            return
-        end
+    if not r or not mob then return end
+    local mr = mob:FindFirstChild("HumanoidRootPart")
+    if not mr then return end
+
+    -- Se hitbox on, usa posicionamento elevado + RegisterHit em área
+    if State.hitboxOn then
+        local ch = EffectiveHeight(mr.Position, r.Position)
+        r.CFrame = CFrame.new(mr.Position + Vector3.new(0, ch, 0), mr.Position)
+        r.AssemblyLinearVelocity = Vector3.zero
+        HitNearby(mob.Name, r.Position, State.hitboxRange)
+        SafeClick()
+        return
     end
-    -- fallback: clique simulado
+
+    -- Fallback: clique normal
     pcall(function()
         VU:CaptureController()
         VU:Button1Down(Vector2.new(0, 0), WS.CurrentCamera.CFrame)
@@ -286,8 +412,14 @@ task.spawn(function()
                 local mr = m:FindFirstChild("HumanoidRootPart")
                 farmL.Text = "Alvo: " .. m.Name
                 equip()
-                r.CFrame = CFrame.new(mr.Position + Vector3.new(0, CFG.Height, 0), mr.Position)
-                r.AssemblyLinearVelocity = Vector3.zero
+                if State.hitboxOn then
+                    local ch = EffectiveHeight(mr.Position, r.Position)
+                    r.CFrame = CFrame.new(mr.Position + Vector3.new(0, ch, 0), mr.Position)
+                    r.AssemblyLinearVelocity = Vector3.zero
+                else
+                    r.CFrame = CFrame.new(mr.Position + Vector3.new(0, CFG.Height, 0), mr.Position)
+                    r.AssemblyLinearVelocity = Vector3.zero
+                end
                 attack(m)
             end)
             if not ok then Log("Farm erro: " .. tostring(err)) end
@@ -295,9 +427,7 @@ task.spawn(function()
     end
 end)
 
--- ===== AUTO FARM LEVEL (quest automatica por nivel) =====
--- Dados de quest: tabela do script Axonic (ids novos). Ataque: RegisterAttack/RegisterHit.
--- Bring mob e entradas (requestEntrance): ideias do PiHub.
+-- ===== AUTO FARM LEVEL =====
 local TS = S"TweenService"
 local SEA = ({
     [2753915549] = "sea1", [85211729168715] = "sea1",
@@ -305,7 +435,6 @@ local SEA = ({
     [7449423635] = "sea3", [100117331123089] = "sea3",
 })[game.PlaceId]
 local INF = math.huge
--- {min, max, mob, questId, index, x, y, z}
 local Q = {
  sea1 = {
   {1,9,"Bandit","BanditQuest1",1,1045.96,27.00,1560.82},
@@ -402,7 +531,6 @@ local Q = {
  },
 }
 
--- entradas (portais) para ilhas distantes, usadas pelo PiHub via requestEntrance
 local ENT = {}
 local fishE = Vector3.new(61163.85, 11.68, 1819.78)
 ENT["Fishman Warrior"], ENT["Fishman Commando"] = fishE, fishE
@@ -498,7 +626,6 @@ local function stepTo(goal)
     return false
 end
 
--- loop principal de movimento
 task.spawn(function()
     while task.wait(0.1) do
         if State.farmLvl then
@@ -530,14 +657,12 @@ task.spawn(function()
     end
 end)
 
--- loop de ataque
 task.spawn(function()
     while task.wait(0.12) do
         if State.farmLvl and lvlTarget and lvlTarget.Parent then attack(lvlTarget) end
     end
 end)
 
--- bring mob
 task.spawn(function()
     while task.wait(0.1) do
         if State.farmLvl and bringOn and lvlTarget and lvlTarget.Parent then
@@ -560,7 +685,7 @@ task.spawn(function()
     end
 end)
 
--- ===== aba TRAVEL (fast travel por spawn) =====
+-- ===== aba TRAVEL =====
 local RepS, CoreGui = S"ReplicatedStorage", S"CoreGui"
 
 local function getCommF()
@@ -614,11 +739,11 @@ end
 local traveling = false
 local function fastTravel(target)
     if traveling then return Log("Já está viajando.") end
-    local CommF = getCommF()
+    local CommF_ = getCommF()
     local c = char()
     local h = c and c:FindFirstChildOfClass("Humanoid")
     local head = c and c:FindFirstChild("Head")
-    if not (CommF and h and head) then return Log("CommF_ ou personagem indisponível.") end
+    if not (CommF_ and h and head) then return Log("CommF_ ou personagem indisponível.") end
     if h.Health <= 0 then return end
     traveling = true
 
@@ -635,7 +760,7 @@ local function fastTravel(target)
     end)
 
     local ok, err = pcall(function()
-        CommF:InvokeServer("SetLastSpawnPoint", target)
+        CommF_:InvokeServer("SetLastSpawnPoint", target)
         task.wait((LP:GetNetworkPing() * 2) + (1 / 60))
         head:Destroy()
         task.wait()
@@ -681,13 +806,12 @@ Tr:AddButton{Name = "Fast travel para o spawn selecionado", Callback = function(
     task.spawn(fastTravel, target)
 end}
 Tr:AddButton{Name = "Forçar respawn (SetTeam2)", Callback = function()
-    local CommF = getCommF()
-    if CommF then
-        task.spawn(function() pcall(function() CommF:InvokeServer("SetTeam2", teamName()) end) end)
+    local CommF_ = getCommF()
+    if CommF_ then
+        task.spawn(function() pcall(function() CommF_:InvokeServer("SetTeam2", teamName()) end) end)
     end
 end}
 
--- ===== helper de remote CommF_ =====
 local function comm(...)
     local a = {...}
     task.spawn(function()
@@ -699,7 +823,7 @@ local function comm(...)
     end)
 end
 
--- ===== aba STATS (auto pontos) =====
+-- ===== aba STATS =====
 local St = W:CreateTab("STATS")
 St:AddSection("AUTO STATS")
 local ptsL = St:AddLabel("Pontos: ...")
@@ -802,7 +926,7 @@ end}
 Mi:AddButton{Name = "Remover névoa", Callback = function() S"Lighting".FogEnd = 9e9 end}
 Mi:AddButton{Name = "Desbloquear FPS", Callback = function() if setfpscap then setfpscap(999) end end}
 
--- ===== Pick: "dropdown" em botões (troque por AddDropdown se a KayUI tiver) =====
+-- ===== Pick =====
 local function Pick(tab, title, list, onChange)
     local i = 1
     local lbl = tab:AddLabel(title .. ": " .. tostring(list[1] or "-"))
@@ -827,7 +951,7 @@ local function Pick(tab, title, list, onChange)
     }
 end
 
--- ===== ENGINE DE CAÇA (um farm ligado por vez) =====
+-- ===== ENGINE DE CAÇA =====
 local V = Vector3.new
 local VIM = S"VirtualInputManager"
 local hunts, huntKeys = {}, {}
@@ -882,7 +1006,6 @@ local function pressSkills()
     end)
 end
 
--- cfg: names (tabela|função), home (Vector3|função), entrance (Vector3), tip, skills, pre (função)
 local function Hunt(tab, label, key, cfg)
     State[key] = false
     hunts[key] = cfg
@@ -925,7 +1048,6 @@ task.spawn(function()
                     end
                     return
                 end
-                -- boss/mob ainda não spawnado perto: modelo em ReplicatedStorage
                 for _, n in ipairs(names) do
                     for _, m in ipairs(RepS:GetChildren()) do
                         local p = m:FindFirstChild("HumanoidRootPart")
@@ -978,7 +1100,6 @@ Hunt(Hu, "Auto farm boss selecionado", "bossSel", {names = function() return {bo
 Hunt(Hu, "Auto farm TODOS os bosses", "bossAll", {names = BOSSES})
 
 Hu:AddSection("BOSS DE ITEM (do seu mar)")
--- {mar, rótulo, boss, home, entrance}
 for _, b in ipairs{
     {"sea1", "Greybeard", "Greybeard", V(-5023.38, 28.65, 4332.38)},
     {"sea1", "Chief Warden (Waden)", "Chief Warden", V(5186.15, 24.87, 832.19)},
@@ -1181,7 +1302,7 @@ task.spawn(function()
     end
 end)
 
--- ===== utilidades de posição / viagem =====
+-- ===== utilidades =====
 local function posOf(o)
     if not o then return end
     if o:IsA("PVInstance") then return o:GetPivot().Position end
@@ -1198,7 +1319,7 @@ local function travel(dest)
     end)
 end
 
--- ===== ESP extra (aba VISUAL) =====
+-- ===== ESP extra =====
 Vi:AddSection("ESP COM DISTÂNCIA")
 local function bp(o)
     if o:IsA("BasePart") then return o end
@@ -1323,9 +1444,8 @@ task.spawn(function()
     end
 end)
 
--- ===== TELEPORTE: ilhas e NPCs (do seu mar) =====
+-- ===== TELEPORTE: ilhas e NPCs =====
 Tp:AddSection("ILHAS E NPCs (do seu mar)")
--- {nome, x, y, z, entrance?}
 local ISL = {
     sea1 = {
         {"WindMill", 979.80, 16.52, 1429.05}, {"Marine", -2566.43, 6.86, 2045.26}, {"Middle Town", -690.33, 15.09, 1582.24},
@@ -1700,14 +1820,7 @@ end)
 task.spawn(function()
     while true do
         task.wait(clickDelay)
-        if State.autoClick then
-            pcall(function()
-                VU:CaptureController()
-                VU:Button1Down(Vector2.new(0, 0), WS.CurrentCamera.CFrame)
-                task.wait(0.03)
-                VU:Button1Up(Vector2.new(0, 0), WS.CurrentCamera.CFrame)
-            end)
-        end
+        if State.autoClick then SafeClick() end
     end
 end)
 
