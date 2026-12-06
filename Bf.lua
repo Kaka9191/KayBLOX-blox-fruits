@@ -1721,4 +1721,4 @@ EspTab:AddToggle{Name = "ESP Mobs", Default = false, Callback = function(v) _G.M
 EspTab:AddToggle{Name = "ESP Sea Beasts", Default = false, Callback = function(v) _G.SeaESP = v end}
 EspTab:AddToggle{Name = "ESP NPCs", Default = false, Callback = function(v) _G.NpcESP = v end}
 
-print("[KAY BF] CARREGADO | quests lidas:", #QDB
+print("[KAY BF] CARREGADO | quests lidas:", #QDB)
